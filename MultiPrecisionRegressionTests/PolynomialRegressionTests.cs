@@ -62,6 +62,53 @@ namespace MultiPrecisionRegressionTests {
         }
 
         [TestMethod]
+        public void FitUsesOnlyTheSpecifiedMonomialsInListOrder() {
+            Vector<Precision> u = new(0, 0, 1, 1, 2);
+            Vector<Precision> v = new(0, 1, 1, 2, 1);
+            Vector<Precision> ys = 2 + 3 * v - 5 * u * u * v * v * v;
+
+            PolynomialRegression<Precision> model = PolynomialRegression<Precision>.Fit([u, v], ys,
+                degrees: [[0, 0], [0, 1], [2, 3]]);
+            Assert.AreEqual(5, model.MaxDegree);
+            CollectionAssert.AreEqual(new[] { "1", "v", "u^2v^3" }, model.GetTermNames("u", "v"));
+            Assert.IsTrue((model.Parameters - new Vector<Precision>(2, 3, -5)).Norm < tolerance);
+            Assert.IsTrue(Real.Abs(model.Predict(new Vector<Precision>(2, 2)) + 152) < tolerance);
+            Assert.IsTrue(Real.Abs(model.Predict(new Vector<Precision>(-2, -2)) - 156) < tolerance);
+
+            int[][] reorderedDegrees = [[2, 3], [0, 0], [0, 1]];
+            PolynomialRegression<Precision> reordered = PolynomialRegression<Precision>.Fit(Matrix<Precision>.HConcat(u, v), ys, reorderedDegrees);
+            CollectionAssert.AreEqual(new[] { "u^2v^3", "1", "v" }, reordered.GetTermNames("u", "v"));
+            Assert.IsTrue((reordered.Parameters - new Vector<Precision>(-5, 2, 3)).Norm < tolerance);
+        }
+
+        [TestMethod]
+        public void FitWithNoConstantRowUsesZeroIntercept() {
+            Vector<Precision> x = new(0, 1, 2);
+            Vector<Precision> ys = 3 * x * x;
+
+            PolynomialRegression<Precision> model = PolynomialRegression<Precision>.Fit([x], ys, degrees: [[2]]);
+
+            CollectionAssert.AreEqual(new[] { "x^2" }, model.GetTermNames("x"));
+            Assert.AreEqual(1, model.Parameters.Dim);
+            Assert.IsTrue(Real.Abs(model.Parameters[0] - 3) < tolerance);
+            Assert.AreEqual(Real.Zero, model.Predict(new Vector<Precision>(Real.Zero)));
+        }
+
+        [TestMethod]
+        public void FitRejectsInvalidDegreeRows() {
+            Vector<Precision> x = new(0, 1, 2);
+
+            Assert.AreEqual("degrees", Assert.ThrowsExactly<ArgumentException>(
+                () => PolynomialRegression<Precision>.Fit([x], x, degrees: [[0, 1]])).ParamName);
+            Assert.AreEqual("degrees", Assert.ThrowsExactly<ArgumentException>(
+                () => PolynomialRegression<Precision>.Fit([x], x, degrees: [[-1]])).ParamName);
+            Assert.AreEqual("degrees", Assert.ThrowsExactly<ArgumentException>(
+                () => PolynomialRegression<Precision>.Fit([x], x, degrees: [[1], [1]])).ParamName);
+            Assert.AreEqual("intercept", Assert.ThrowsExactly<ArgumentException>(
+                () => PolynomialRegression<Precision>.Fit([x], x, degrees: [[1]], intercept: 1)).ParamName);
+        }
+
+        [TestMethod]
         public void TermNamesRequireOneNonblankNamePerVariable() {
             Vector<Precision> x = new(0, 1);
             PolynomialRegression<Precision> model = PolynomialRegression<Precision>.Fit([x], x, maxDegree: 1);

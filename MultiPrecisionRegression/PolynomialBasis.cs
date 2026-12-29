@@ -2,7 +2,25 @@ using MultiPrecision;
 using MultiPrecisionAlgebra;
 
 namespace MultiPrecisionRegression {
-    internal static class PolynomialBasis<TPrecision> where TPrecision : struct, IConstant {
+    internal sealed class PolynomialBasis<TPrecision> where TPrecision : struct, IConstant {
+        private readonly (int Prefix, int Feature, int Exponent)[] products;
+        private readonly int[] columns;
+        private readonly int constant_index;
+
+        private PolynomialBasis(int featureCount, int maxDegree, (int Prefix, int Feature, int Exponent)[] products, int[] columns, int constantIndex) {
+            FeatureCount = featureCount;
+            MaxDegree = maxDegree;
+            this.products = products;
+            this.columns = columns;
+            constant_index = constantIndex;
+        }
+
+        internal int FeatureCount { get; }
+
+        internal int MaxDegree { get; }
+
+        internal int NonconstantCount => columns.Length;
+
         internal static void ValidateObservations(Matrix<TPrecision> xs, Vector<TPrecision> ys) {
             if (xs.Rows == 0 || xs.Columns == 0) {
                 throw new ArgumentException("Expected at least one observation and one input variable.", nameof(xs));
@@ -12,7 +30,109 @@ namespace MultiPrecisionRegression {
             }
         }
 
-        internal static int CountNonconstantTerms(int featureCount, int maxDegree, int maxTerms, string degreeParameterName) {
+        internal static PolynomialBasis<TPrecision> FromTotalDegree(int featureCount, int maxDegree, int maxTerms, string parameterName) {
+            int termCount = CountNonconstantTerms(featureCount, maxDegree, maxTerms, parameterName);
+            (int Prefix, int Feature, int Exponent)[] products = new (int, int, int)[termCount];
+            if (termCount == 0) {
+                return new(featureCount, maxDegree, products, [], 0);
+            }
+
+            for (int feature = 0; feature < featureCount; feature++) {
+                products[feature] = (-1, feature, 1);
+            }
+
+            // Visit shorter products first and append only factors at or after the last factor.
+            int next = featureCount;
+            for (int prefix = 0; next < termCount; prefix++) {
+                for (int feature = products[prefix].Feature; feature < featureCount; feature++) {
+                    products[next++] = (prefix, feature, 1);
+                }
+            }
+
+            return new(featureCount, maxDegree, products, Enumerable.Range(0, termCount).ToArray(), 0);
+        }
+
+        internal static PolynomialBasis<TPrecision> FromDegrees(int featureCount, IReadOnlyList<IReadOnlyList<int>> degrees, string parameterName, bool implicitConstant = false) {
+            ArgumentNullException.ThrowIfNull(degrees, parameterName);
+
+            List<(int Prefix, int Feature, int Exponent)> products = [];
+            Dictionary<(int Prefix, int Feature, int Exponent), int> productIndices = [];
+            List<int> columns = [];
+            HashSet<int> seenTerms = [];
+            int constantIndex = -1, maxDegree = 0;
+
+            for (int term = 0; term < degrees.Count; term++) {
+                IReadOnlyList<int> exponents = degrees[term];
+                if (exponents is null || exponents.Count != featureCount) {
+                    throw new ArgumentException("Expected one exponent per input variable in each term.", parameterName);
+                }
+
+                int prefix = -1;
+                long totalDegree = 0;
+                for (int feature = 0; feature < featureCount; feature++) {
+                    int exponent = exponents[feature];
+                    if (exponent < 0) {
+                        throw new ArgumentException("Exponents must be nonnegative.", parameterName);
+                    }
+                    if (exponent == 0) {
+                        continue;
+                    }
+
+                    totalDegree += exponent;
+                    if (totalDegree > int.MaxValue) {
+                        throw new ArgumentException("The total degree of a term exceeds Int32.MaxValue.", parameterName);
+                    }
+
+                    var product = (prefix, feature, exponent);
+                    if (!productIndices.TryGetValue(product, out int index)) {
+                        index = products.Count;
+                        productIndices.Add(product, index);
+                        products.Add(product);
+                    }
+                    prefix = index;
+                }
+
+                if (!seenTerms.Add(prefix)) {
+                    throw new ArgumentException("Duplicate exponent rows are not allowed.", parameterName);
+                }
+
+                if (prefix < 0) {
+                    if (implicitConstant) {
+                        throw new ArgumentException("Specify only nonconstant denominator terms. The denominator constant is fixed at one.", parameterName);
+                    }
+                    constantIndex = term;
+                }
+                else {
+                    columns.Add(prefix);
+                }
+                maxDegree = Math.Max(maxDegree, (int)totalDegree);
+            }
+
+            if (implicitConstant) {
+                constantIndex = 0;
+            }
+
+            return new(featureCount, maxDegree, [.. products], [.. columns], constantIndex);
+        }
+
+        internal MultiPrecision<TPrecision>? FitIntercept(MultiPrecision<TPrecision>? intercept) {
+            if (constant_index >= 0) {
+                return intercept;
+            }
+            if (intercept is not null && !MultiPrecision<TPrecision>.IsZero(intercept)) {
+                throw new ArgumentException("A nonzero intercept requires a constant term in the degree list.", nameof(intercept));
+            }
+
+            return MultiPrecision<TPrecision>.Zero;
+        }
+
+        internal void ValidateTermCount(int maxTerms, string parameterName) {
+            if (NonconstantCount > maxTerms) {
+                throw new ArgumentException("The requested degrees require more fitted coefficients than observations.", parameterName);
+            }
+        }
+
+        private static int CountNonconstantTerms(int featureCount, int maxDegree, int maxTerms, string parameterName) {
             // The number of terms including the constant is binomial(featureCount + maxDegree, maxDegree).
             int factors = Math.Min(featureCount, maxDegree);
             long offset = Math.Max(featureCount, maxDegree);
@@ -21,49 +141,40 @@ namespace MultiPrecisionRegression {
             for (int i = 1; i <= factors; i++) {
                 count = count * (offset + i) / i;
                 if (count - 1 > maxTerms) {
-                    throw new ArgumentException("The requested degrees require more fitted coefficients than observations.", degreeParameterName);
+                    throw new ArgumentException("The requested degrees require more fitted coefficients than observations.", parameterName);
                 }
             }
 
             return (int)(count - 1);
         }
 
-        internal static (int Prefix, int Feature)[] CreateTerms(int featureCount, int termCount) {
-            (int Prefix, int Feature)[] terms = new (int, int)[termCount];
-            if (termCount == 0) {
-                return terms;
+        // The least-squares solver returns the constant first, even when it is fixed at zero.
+        internal Vector<TPrecision> OrderParameters(Vector<TPrecision> parameters) {
+            if (constant_index < 0) {
+                return parameters[1..];
             }
 
-            for (int feature = 0; feature < featureCount; feature++) {
-                terms[feature] = (-1, feature);
+            Vector<TPrecision> ordered = parameters.Copy();
+            for (int i = 0; i < constant_index; i++) {
+                ordered[i] = parameters[i + 1];
             }
+            ordered[constant_index] = parameters[0];
 
-            // Visit shorter products first and append only factors at or after the last factor.
-            int next = featureCount;
-            for (int prefix = 0; next < termCount; prefix++) {
-                for (int feature = terms[prefix].Feature; feature < featureCount; feature++) {
-                    terms[next++] = (prefix, feature);
-                }
-            }
-
-            return terms;
+            return ordered;
         }
 
-        internal static string[] GetTermNames(int featureCount, (int Prefix, int Feature)[] terms, string[] variableNames) {
+        internal string[] GetTermNames(string[] variableNames) {
             ArgumentNullException.ThrowIfNull(variableNames);
-            if (variableNames.Length != featureCount || variableNames.Any(string.IsNullOrWhiteSpace)) {
+            if (variableNames.Length != FeatureCount || variableNames.Any(string.IsNullOrWhiteSpace)) {
                 throw new ArgumentException("Expected one nonblank name per input variable.", nameof(variableNames));
             }
 
-            string[] names = new string[terms.Length + 1];
-            names[0] = "1";
-
-            for (int term = 0; term < terms.Length; term++) {
-                (int prefix, int feature) = terms[term];
-                int exponent = 1;
-                while (prefix >= 0 && terms[prefix].Feature == feature) {
-                    exponent++;
-                    prefix = terms[prefix].Prefix;
+            string[] productNames = new string[products.Length];
+            for (int term = 0; term < products.Length; term++) {
+                (int prefix, int feature, int exponent) = products[term];
+                while (prefix >= 0 && products[prefix].Feature == feature) {
+                    exponent += products[prefix].Exponent;
+                    prefix = products[prefix].Prefix;
                 }
 
                 string factor = variableNames[feature];
@@ -71,22 +182,37 @@ namespace MultiPrecisionRegression {
                     factor = FormattableString.Invariant($"{factor}^{exponent}");
                 }
 
-                names[term + 1] = prefix < 0 ? factor : names[prefix + 1] + factor;
+                productNames[term] = prefix < 0 ? factor : productNames[prefix] + factor;
+            }
+
+            string[] names = new string[NonconstantCount + (constant_index < 0 ? 0 : 1)];
+            for (int column = 0; column < NonconstantCount; column++) {
+                int index = constant_index >= 0 && column >= constant_index ? column + 1 : column;
+                names[index] = productNames[columns[column]];
+            }
+            if (constant_index >= 0) {
+                names[constant_index] = "1";
             }
 
             return names;
         }
 
-        internal static Matrix<TPrecision> Expand(Matrix<TPrecision> xs, (int Prefix, int Feature)[] terms) {
-            MultiPrecision<TPrecision>[,] design = new MultiPrecision<TPrecision>[xs.Rows, terms.Length];
+        internal Matrix<TPrecision> Expand(Matrix<TPrecision> xs) {
+            MultiPrecision<TPrecision>[,] design = new MultiPrecision<TPrecision>[xs.Rows, NonconstantCount];
+            MultiPrecision<TPrecision>[] values = new MultiPrecision<TPrecision>[products.Length];
 
             for (int row = 0; row < xs.Rows; row++) {
-                for (int column = 0; column < terms.Length; column++) {
-                    (int prefix, int feature) = terms[column];
-
+                for (int term = 0; term < products.Length; term++) {
+                    (int prefix, int feature, int exponent) = products[term];
                     MultiPrecision<TPrecision> value = xs[row, feature];
+                    if (exponent > 1) {
+                        value = MultiPrecision<TPrecision>.Pow(value, (long)exponent);
+                    }
 
-                    design[row, column] = prefix < 0 ? value : design[row, prefix] * value;
+                    values[term] = prefix < 0 ? value : values[prefix] * value;
+                }
+                for (int column = 0; column < NonconstantCount; column++) {
+                    design[row, column] = values[columns[column]];
                 }
             }
 

@@ -54,11 +54,22 @@ Vector<Pow2.N8> y = 1 + 2 * u + 3 * v + u * u + u * v + v * v;
 var model = PolynomialRegression<Pow2.N8>.Fit([u, v], y, maxDegree: 2);
 Console.WriteLine(string.Join(", ", model.GetTermNames("u", "v")));
 // 1, u, v, u^2, uv, v^2
+
+Vector<Pow2.N8> sparseY = 1 + 2 * v + u * u * v * v * v;
+var sparseModel = PolynomialRegression<Pow2.N8>.Fit([u, v], sparseY,
+    degrees: [[0, 0], [0, 1], [2, 3]]);
+Console.WriteLine(string.Join(", ", sparseModel.GetTermNames("u", "v")));
+// 1, v, u^2v^3
+Console.WriteLine(sparseModel.Parameters);
+Console.WriteLine(sparseModel.Predict(new Vector<Pow2.N8>(2, 3)));
 ```
+
+With `degrees`, each row gives one nonnegative integer exponent per input variable, in input order. For `[u, v]`, `[0, 1]` selects `v` and `[2, 3]` selects `u^2v^3`. Coefficients follow the row order. An all-zero row selects the constant term, which can be fixed with `intercept`. Omitting that row fixes the intercept at zero.
 
 ### Rational regression
 
 Set the numerator and denominator degrees separately. The fit fixes `Q(0) = 1` and minimizes the weighted sum of squared residuals `P(x) - y Q(x)`.
+Use `numeratorDegrees` and `denominatorDegrees` to select monomials by exponent row. The fixed denominator constant `1` is prepended automatically. An all-zero row in `denominatorDegrees` raises `ArgumentException`. Pass an empty denominator list for `Q(x) = 1`.
 
 ```csharp
 using System;
@@ -80,6 +91,32 @@ Console.WriteLine(model.VerifyDenominatorLowerBound(lower, upper));
 ```
 
 `VerifyDenominatorLowerBound` checks the denominator at grid points, with a default threshold of zero and 17 points per varying axis. Set `minimum` to require a positive margin or `samplesPerAxis` to change the grid density.
+
+#### Select numerator and denominator terms
+
+The two lists can select different terms. In this example the numerator contains `v` and `u^2v^3`, and the denominator contains `1` and `u`. Each coefficient vector follows its corresponding term names.
+
+```csharp
+using System;
+using MultiPrecision;
+using MultiPrecisionAlgebra;
+using MultiPrecisionRegression;
+
+Vector<Pow2.N8> u = new(0, 1, 2, 0, 1, 2);
+Vector<Pow2.N8> v = new(1, 1, 1, 2, 2, 2);
+Vector<Pow2.N8> y = (2 * v + u * u * v * v * v) / (1 + 2 * u);
+
+var model = RationalRegression<Pow2.N8>.Fit([u, v], y,
+    numeratorDegrees: [[0, 1], [2, 3]],
+    denominatorDegrees: [[1, 0]]);
+
+var (numeratorTerms, denominatorTerms) = model.GetTermNames("u", "v");
+Console.WriteLine(string.Join(", ", numeratorTerms));   // v, u^2v^3
+Console.WriteLine(string.Join(", ", denominatorTerms)); // 1, u
+Console.WriteLine(model.NumeratorParameters);
+Console.WriteLine(model.DenominatorParameters);
+Console.WriteLine(model.Predict(new Vector<Pow2.N8>(3, 2)));
+```
 
 ## Licence
 

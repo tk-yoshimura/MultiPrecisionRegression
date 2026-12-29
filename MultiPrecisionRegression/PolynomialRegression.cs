@@ -4,29 +4,25 @@ using MultiPrecisionAlgebra;
 namespace MultiPrecisionRegression {
     /// <summary>A fitted polynomial regression model over one or more input variables.</summary>
     public sealed class PolynomialRegression<TPrecision> where TPrecision : struct, IConstant {
-        private readonly int feature_count;
-        private readonly (int Prefix, int Feature)[] terms;
+        private readonly PolynomialBasis<TPrecision> basis;
         private readonly Vector<TPrecision> parameters;
 
-        private PolynomialRegression(int featureCount, int maxDegree, (int Prefix, int Feature)[] terms, Vector<TPrecision> parameters) {
-            this.feature_count = featureCount;
-            this.terms = terms;
+        private PolynomialRegression(PolynomialBasis<TPrecision> basis, Vector<TPrecision> parameters) {
+            this.basis = basis;
             this.parameters = parameters;
-
-            MaxDegree = maxDegree;
         }
 
         /// <summary>The maximum total degree of the polynomial.</summary>
-        public int MaxDegree { get; }
+        public int MaxDegree => basis.MaxDegree;
 
-        /// <summary>A copy of the coefficients in increasing total degree, starting with the constant term.</summary>
-        /// <remarks>Within a degree, terms are ordered lexicographically by their factor indices: u², uv, v² for two inputs at degree two.</remarks>
-        public Vector<TPrecision> Parameters => parameters.Copy();
+        /// <summary>A copy of the coefficients in the same order as <see cref="GetTermNames"/>.</summary>
+        /// <remarks>Explicit degree lists retain their row order. A maximum-degree fit orders terms by increasing total degree, then lexicographically by factor index.</remarks>
+        public Vector<TPrecision> Parameters => basis.OrderParameters(parameters);
 
-        /// <summary>Returns term names in coefficient order, starting with <c>1</c>.</summary>
+        /// <summary>Returns term names in coefficient order.</summary>
         /// <param name="variableNames">One name per input variable, in training order.</param>
         public string[] GetTermNames(params string[] variableNames) =>
-            PolynomialBasis<TPrecision>.GetTermNames(feature_count, terms, variableNames);
+            basis.GetTermNames(variableNames);
 
         /// <summary>Fits a polynomial from one vector per input variable.</summary>
         public static PolynomialRegression<TPrecision> Fit(
@@ -44,11 +40,36 @@ namespace MultiPrecisionRegression {
             PolynomialBasis<TPrecision>.ValidateObservations(xs, ys);
 
             int maxTerms = intercept is null ? xs.Rows - 1 : xs.Rows;
-            int termCount = PolynomialBasis<TPrecision>.CountNonconstantTerms(xs.Columns, maxDegree, maxTerms, nameof(maxDegree));
-            (int Prefix, int Feature)[] terms = PolynomialBasis<TPrecision>.CreateTerms(xs.Columns, termCount);
-            Regressor<TPrecision> regressor = new(PolynomialBasis<TPrecision>.Expand(xs, terms), ys, intercept);
+            PolynomialBasis<TPrecision> basis = PolynomialBasis<TPrecision>.FromTotalDegree(xs.Columns, maxDegree, maxTerms, nameof(maxDegree));
 
-            return new(xs.Columns, maxDegree, terms, regressor.Fit(weights));
+            return FitCore(xs, ys, basis, intercept, weights);
+        }
+
+        /// <summary>Fits the specified monomials from one vector per input variable.</summary>
+        public static PolynomialRegression<TPrecision> Fit(
+            Vector<TPrecision>[] xs, Vector<TPrecision> ys, IReadOnlyList<IReadOnlyList<int>> degrees,
+            MultiPrecision<TPrecision>? intercept = null, Vector<TPrecision>? weights = null) =>
+            Fit(Matrix<TPrecision>.HConcat(xs), ys, degrees, intercept, weights);
+
+        /// <summary>Fits the specified monomials from a design matrix.</summary>
+        /// <remarks>Each degree row gives one nonnegative exponent per input variable. An all-zero row includes the constant term. Without that row, the intercept is zero.</remarks>
+        public static PolynomialRegression<TPrecision> Fit(
+            Matrix<TPrecision> xs, Vector<TPrecision> ys, IReadOnlyList<IReadOnlyList<int>> degrees,
+            MultiPrecision<TPrecision>? intercept = null, Vector<TPrecision>? weights = null) {
+            PolynomialBasis<TPrecision>.ValidateObservations(xs, ys);
+            PolynomialBasis<TPrecision> basis = PolynomialBasis<TPrecision>.FromDegrees(xs.Columns, degrees, nameof(degrees));
+            intercept = basis.FitIntercept(intercept);
+            basis.ValidateTermCount(intercept is null ? xs.Rows - 1 : xs.Rows, nameof(degrees));
+
+            return FitCore(xs, ys, basis, intercept, weights);
+        }
+
+        private static PolynomialRegression<TPrecision> FitCore(
+            Matrix<TPrecision> xs, Vector<TPrecision> ys, PolynomialBasis<TPrecision> basis,
+            MultiPrecision<TPrecision>? intercept, Vector<TPrecision>? weights) {
+            Regressor<TPrecision> regressor = new(basis.Expand(xs), ys, intercept);
+
+            return new(basis, regressor.Fit(weights));
         }
 
         /// <summary>Predicts a single response from input values in training order.</summary>
@@ -56,11 +77,11 @@ namespace MultiPrecisionRegression {
 
         /// <summary>Predicts one response per row using input columns in training order.</summary>
         public Vector<TPrecision> Predict(Matrix<TPrecision> xs) {
-            if (xs.Columns != feature_count) {
+            if (xs.Columns != basis.FeatureCount) {
                 throw new ArgumentException("Expected one column per input variable.", nameof(xs));
             }
 
-            return Regressor<TPrecision>.Regress(PolynomialBasis<TPrecision>.Expand(xs, terms), parameters);
+            return Regressor<TPrecision>.Regress(basis.Expand(xs), parameters);
         }
     }
 }

@@ -116,6 +116,43 @@ namespace MultiPrecisionRegressionTests {
         }
 
         [TestMethod]
+        public void FitUsesIndependentDegreeListsAndKeepsDenominatorNormalization() {
+            Vector<Precision> u = new(0, 1, 2, 0, 1, 2);
+            Vector<Precision> v = new(1, 1, 1, 2, 2, 2);
+            Vector<Precision> ys = (2 * v + u * u * v * v * v) / (1 + 2 * u);
+            RationalRegression<Precision> model = RationalRegression<Precision>.Fit([u, v], ys,
+                numeratorDegrees: [[0, 1], [2, 3]], denominatorDegrees: [[1, 0]]);
+
+            Assert.AreEqual(5, model.NumeratorMaxDegree);
+            Assert.AreEqual(1, model.DenominatorMaxDegree);
+            (string[] numerator, string[] denominator) = model.GetTermNames("u", "v");
+            CollectionAssert.AreEqual(new[] { "v", "u^2v^3" }, numerator);
+            CollectionAssert.AreEqual(new[] { "1", "u" }, denominator);
+            Assert.IsTrue((model.NumeratorParameters - new Vector<Precision>(2, 1)).Norm < tolerance);
+            Assert.IsTrue((model.DenominatorParameters - new Vector<Precision>(1, 2)).Norm < tolerance);
+            Assert.IsTrue(Real.Abs(model.Predict(new Vector<Precision>(3, 2)) - (Real)76 / 7) < tolerance);
+
+            Vector<Precision> lower = new(0, 1), upper = new(2, 2);
+            Assert.IsTrue(model.VerifyDenominatorLowerBound(lower, upper, minimum: 1));
+            Assert.IsFalse(model.VerifyDenominatorLowerBound(lower, upper, minimum: 2));
+        }
+
+        [TestMethod]
+        [DataRow(1)]
+        [DataRow(2)]
+        public void FitRejectsAnExplicitDenominatorConstant(int featureCount) {
+            Matrix<Precision> xs = Matrix<Precision>.Fill(3, featureCount, 1);
+            Vector<Precision> ys = new(1, 2, 3);
+            int[] constant = new int[featureCount];
+            int[] linear = new int[featureCount];
+            linear[0] = 1;
+
+            Assert.AreEqual("denominatorDegrees", Assert.ThrowsExactly<ArgumentException>(
+                () => RationalRegression<Precision>.Fit(xs, ys,
+                    numeratorDegrees: [constant], denominatorDegrees: [linear, constant])).ParamName);
+        }
+
+        [TestMethod]
         public void FitRejectsNegativeDegreesAndTooManyCombinedCoefficients() {
             Vector<Precision> x = new(0, 1, 2);
             Vector<Precision> ys = new(1, 2, 3);
