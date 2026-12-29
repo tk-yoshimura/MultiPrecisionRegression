@@ -1,0 +1,6 @@
+<Solution>
+  <Project Path="MultiPrecisionRegressionTests/MultiPrecisionRegressionTests.csproj" Id="3a9a7d7a-0311-47e7-b451-fd6a1ae058c6">
+    <BuildDependency Project="MultiPrecisionRegression\MultiPrecisionRegression.csproj" />
+  </Project>
+  <Project Path="MultiPrecisionRegression\MultiPrecisionRegression.csproj" />
+</Solution>
