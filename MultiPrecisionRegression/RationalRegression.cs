@@ -130,6 +130,7 @@ namespace MultiPrecisionRegression {
         public static RationalRegression<TPrecision> Fit(
             Matrix<TPrecision> xs, Vector<TPrecision> ys, int numeratorMaxDegree, int denominatorMaxDegree,
             MultiPrecision<TPrecision>? intercept = null, Vector<TPrecision>? weights = null) {
+
             ArgumentOutOfRangeException.ThrowIfNegative(numeratorMaxDegree);
             ArgumentOutOfRangeException.ThrowIfNegative(denominatorMaxDegree);
             PolynomialBasis<TPrecision>.ValidateObservations(xs, ys);

@@ -1,2 +1,90 @@
 # MultiPrecisionRegression
-MultiPrecision Regression Implements
+
+Least-squares regression with multiprecision floating-point arithmetic, including multiple linear, polynomial, and rational regression.
+
+## Requirement
+
+- .NET 10.0
+- [MultiPrecision](https://github.com/tk-yoshimura/MultiPrecision)
+- [MultiPrecisionAlgebra](https://github.com/tk-yoshimura/MultiPrecisionAlgebra)
+- [MultiPrecisionCurveFitting](https://github.com/tk-yoshimura/MultiPrecisionCurveFitting)
+
+## Install
+
+[Download DLL](https://github.com/tk-yoshimura/MultiPrecisionRegression/releases)\
+[Download NuGet package](https://www.nuget.org/packages/TYoshimura.MultiPrecision.Regression/)
+
+## Usage
+
+### Multiple linear regression
+
+Pass one vector per feature, or a design matrix with one row per observation. `Fit` accepts optional observation `weights` and an `intercept` value. Omitting `intercept` estimates it from the data.
+
+```csharp
+using System;
+using MultiPrecision;
+using MultiPrecisionAlgebra;
+using MultiPrecisionRegression;
+
+Vector<Pow2.N8> u = new(0, 1, 0, 1);
+Vector<Pow2.N8> v = new(0, 0, 1, 1);
+Vector<Pow2.N8> y = 1 + 2 * u - 3 * v;
+
+var model = MultipleLinearRegression<Pow2.N8>.Fit([u, v], y);
+Console.WriteLine(model.Parameters);
+Console.WriteLine(model.Predict(new Vector<Pow2.N8>(2, 3)));
+```
+
+`Parameters` starts with the intercept, followed by the coefficients in feature order. Use `Regressor<TPrecision>` to fit a design matrix directly and compute residuals or their sum of squares.
+
+### Polynomial regression
+
+`maxDegree` sets the maximum total degree, including mixed terms. `GetTermNames` returns the names in coefficient order.
+
+```csharp
+using System;
+using MultiPrecision;
+using MultiPrecisionAlgebra;
+using MultiPrecisionRegression;
+
+Vector<Pow2.N8> u = new(0, 0, 0, 1, 1, 2);
+Vector<Pow2.N8> v = new(0, 1, 2, 0, 1, 0);
+Vector<Pow2.N8> y = 1 + 2 * u + 3 * v + u * u + u * v + v * v;
+
+var model = PolynomialRegression<Pow2.N8>.Fit([u, v], y, maxDegree: 2);
+Console.WriteLine(string.Join(", ", model.GetTermNames("u", "v")));
+// 1, u, v, u^2, uv, v^2
+```
+
+### Rational regression
+
+Set the numerator and denominator degrees separately. The fit fixes `Q(0) = 1` and minimizes the weighted sum of squared residuals `P(x) - y Q(x)`.
+
+```csharp
+using System;
+using MultiPrecision;
+using MultiPrecisionAlgebra;
+using MultiPrecisionRegression;
+
+Vector<Pow2.N8> x = new(0, 1, 2, 3, 4);
+Vector<Pow2.N8> y = (2 + 3 * x + 5 * x * x) / (1 + 2 * x);
+
+var model = RationalRegression<Pow2.N8>.Fit([x], y,
+    numeratorMaxDegree: 2, denominatorMaxDegree: 1);
+Console.WriteLine(model.NumeratorParameters);
+Console.WriteLine(model.DenominatorParameters);
+
+Vector<Pow2.N8> lower = new double[] { 0 };
+Vector<Pow2.N8> upper = new double[] { 4 };
+Console.WriteLine(model.VerifyDenominatorLowerBound(lower, upper));
+```
+
+`VerifyDenominatorLowerBound` checks the denominator at grid points, with a default threshold of zero and 17 points per varying axis. Set `minimum` to require a positive margin or `samplesPerAxis` to change the grid density.
+
+## Licence
+
+[MIT](LICENSE)
+
+## Author
+
+[T. Yoshimura](https://github.com/tk-yoshimura)
