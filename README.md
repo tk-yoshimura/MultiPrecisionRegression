@@ -1,6 +1,6 @@
 # MultiPrecisionRegression
 
-Least-squares regression with multiprecision floating-point arithmetic, including multiple linear, polynomial, and rational regression. 
+Least-squares regression with multiprecision floating-point arithmetic, including multiple linear, polynomial, and rational regression.
 
 ## Requirement
 
