@@ -207,8 +207,6 @@ namespace MultiPrecisionRegression {
             return exponents;
         }
 
-        internal Matrix<TPrecision> Expand(Matrix<TPrecision> xs) => Expand(new SumTable<TPrecision>(xs));
-
         internal static bool CanAddExponents(int[][] exponents) =>
             exponents.All(term => term.All(exponent => exponent <= int.MaxValue / 2));
 
@@ -221,42 +219,66 @@ namespace MultiPrecisionRegression {
             return result;
         }
 
-        internal static (Matrix<TPrecision> First, Matrix<TPrecision> Second) ExpandPair(
+        internal static (Evaluation First, Evaluation Second) PreparePair(
             SumTable<TPrecision> sumTable, PolynomialBasis<TPrecision> first, PolynomialBasis<TPrecision> second) {
             // Complete bases share the same column order up to the smaller degree.
             if (first.is_complete && second.is_complete) {
                 PolynomialBasis<TPrecision> larger = first.NonconstantCount >= second.NonconstantCount ? first : second;
-                Matrix<TPrecision> design = larger.Expand(sumTable);
-                return (
-                    first.NonconstantCount == design.Columns ? design : design[.., ..first.NonconstantCount],
-                    second.NonconstantCount == design.Columns ? design : design[.., ..second.NonconstantCount]);
+                Evaluation evaluation = larger.Prepare(sumTable);
+                return (evaluation, evaluation);
             }
 
-            return (first.Expand(sumTable), second.Expand(sumTable));
+            return (first.Prepare(sumTable), second.Prepare(sumTable));
         }
 
-        internal Matrix<TPrecision> Expand(SumTable<TPrecision> sumTable) {
-            Vector<TPrecision>[] factors = new Vector<TPrecision>[products.Length];
-            for (int term = 0; term < products.Length; term++) {
-                var (_, feature, exponent) = products[term];
-                factors[term] = sumTable.GetFeaturePower(feature, exponent);
+        internal Evaluation Prepare(SumTable<TPrecision> sumTable) => new(this, sumTable);
+
+        internal MultiPrecision<TPrecision> EvaluatePoint(Vector<TPrecision> point, Vector<TPrecision> parameters) {
+            Evaluation evaluation = Prepare(new SumTable<TPrecision>(point));
+            evaluation.ReadRow(0);
+            return evaluation.Evaluate(parameters);
+        }
+
+        internal sealed class Evaluation {
+            private readonly PolynomialBasis<TPrecision> basis;
+            private readonly Vector<TPrecision>[] factors;
+            private readonly MultiPrecision<TPrecision>[] values;
+
+            internal Evaluation(PolynomialBasis<TPrecision> basis, SumTable<TPrecision> sumTable) {
+                this.basis = basis;
+                factors = new Vector<TPrecision>[basis.products.Length];
+                values = new MultiPrecision<TPrecision>[basis.products.Length];
+                for (int term = 0; term < factors.Length; term++) {
+                    var (_, feature, exponent) = basis.products[term];
+                    factors[term] = sumTable.GetFeaturePower(feature, exponent);
+                }
             }
 
-            MultiPrecision<TPrecision>[,] design = new MultiPrecision<TPrecision>[sumTable.ObservationCount, NonconstantCount];
-            MultiPrecision<TPrecision>[] values = new MultiPrecision<TPrecision>[products.Length];
+            internal MultiPrecision<TPrecision> this[int column] => values[basis.columns[column]];
 
-            for (int row = 0; row < sumTable.ObservationCount; row++) {
-                for (int term = 0; term < products.Length; term++) {
-                    int prefix = products[term].Prefix;
+            internal void ReadRow(int row) {
+                for (int term = 0; term < factors.Length; term++) {
+                    int prefix = basis.products[term].Prefix;
                     MultiPrecision<TPrecision> value = factors[term][row];
                     values[term] = prefix < 0 ? value : values[prefix] * value;
                 }
-                for (int column = 0; column < NonconstantCount; column++) {
-                    design[row, column] = values[columns[column]];
+            }
+
+            internal static void ReadPair(int row, Evaluation first, Evaluation second) {
+                first.ReadRow(row);
+                if (!ReferenceEquals(first, second)) {
+                    second.ReadRow(row);
                 }
             }
 
-            return new Matrix<TPrecision>(design);
+            internal MultiPrecision<TPrecision> Evaluate(Vector<TPrecision> parameters) {
+                MultiPrecision<TPrecision> sum = MultiPrecision<TPrecision>.Zero;
+                for (int column = 0; column < parameters.Dim - 1; column++) {
+                    sum += this[column] * parameters[column + 1];
+                }
+
+                return sum + parameters[0];
+            }
         }
     }
 }

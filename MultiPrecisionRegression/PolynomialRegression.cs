@@ -110,14 +110,19 @@ namespace MultiPrecisionRegression {
                 }
             }
 
-            Regressor<TPrecision> regressor = new(basis.Expand(sum_table), sum_table.Y, intercept);
-            return regressor.Fit(sums.Weights);
+            PolynomialBasis<TPrecision>.Evaluation evaluation = basis.Prepare(sum_table);
+            return Regressor<TPrecision>.FitRows(exponents.Length, sum_table.Y, intercept, sums.Weights, (row, values) => {
+                evaluation.ReadRow(row);
+                for (int column = 0; column < values.Length; column++) {
+                    values[column] = evaluation[column];
+                }
+            });
         }
 
         private static (Matrix<TPrecision> Matrix, Vector<TPrecision> Target) GenerateTable(
             SumTable<TPrecision>.Snapshot sums, int[][] terms, MultiPrecision<TPrecision>? intercept) {
-            MultiPrecision<TPrecision>[,] matrix = new MultiPrecision<TPrecision>[terms.Length, terms.Length];
-            MultiPrecision<TPrecision>[] target = new MultiPrecision<TPrecision>[terms.Length];
+            Matrix<TPrecision> matrix = Matrix<TPrecision>.Zero(terms.Length);
+            Vector<TPrecision> target = Vector<TPrecision>.Zero(terms.Length);
             bool subtractIntercept = intercept is not null && !MultiPrecision<TPrecision>.IsZero(intercept);
 
             for (int i = 0; i < terms.Length; i++) {
@@ -136,7 +141,13 @@ namespace MultiPrecisionRegression {
         }
 
         /// <summary>Predicts a single response from input values in training order.</summary>
-        public MultiPrecision<TPrecision> Predict(Vector<TPrecision> xs) => Predict(Matrix<TPrecision>.VConcat(xs))[0];
+        public MultiPrecision<TPrecision> Predict(Vector<TPrecision> xs) {
+            if (xs.Dim != basis.FeatureCount) {
+                throw new ArgumentException("Expected one value per input variable.", nameof(xs));
+            }
+
+            return basis.EvaluatePoint(xs, parameters);
+        }
 
         /// <summary>Predicts one response per row using input columns in training order.</summary>
         public Vector<TPrecision> Predict(Matrix<TPrecision> xs) {
@@ -144,7 +155,14 @@ namespace MultiPrecisionRegression {
                 throw new ArgumentException("Expected one column per input variable.", nameof(xs));
             }
 
-            return Regressor<TPrecision>.Regress(basis.Expand(xs), parameters);
+            PolynomialBasis<TPrecision>.Evaluation evaluation = basis.Prepare(new SumTable<TPrecision>(xs));
+            Vector<TPrecision> predictions = Vector<TPrecision>.Zero(xs.Rows);
+            for (int row = 0; row < predictions.Dim; row++) {
+                evaluation.ReadRow(row);
+                predictions[row] = evaluation.Evaluate(parameters);
+            }
+
+            return predictions;
         }
     }
 }

@@ -87,18 +87,18 @@ namespace MultiPrecisionRegression {
                 return denominator_parameters[0] >= threshold;
             }
 
-            Matrix<TPrecision> point = Matrix<TPrecision>.Zero(1, featureCount);
+            Vector<TPrecision> point = Vector<TPrecision>.Zero(featureCount);
             return CheckAxis(0);
 
             bool CheckAxis(int axis) {
                 if (axis == featureCount) {
-                    MultiPrecision<TPrecision> value = Regressor<TPrecision>.Regress(denominator_basis.Expand(point), denominator_parameters)[0];
+                    MultiPrecision<TPrecision> value = denominator_basis.EvaluatePoint(point, denominator_parameters);
                     return MultiPrecision<TPrecision>.IsFinite(value) && value >= threshold;
                 }
 
                 MultiPrecision<TPrecision> lower = lowerBounds[axis], upper = upperBounds[axis];
 
-                point[0, axis] = lower;
+                point[axis] = lower;
 
                 if (lower == upper) {
                     return CheckAxis(axis + 1);
@@ -109,13 +109,13 @@ namespace MultiPrecisionRegression {
 
                 for (int i = 1; i < samplesPerAxis - 1; i++) {
                     MultiPrecision<TPrecision> fraction = (MultiPrecision<TPrecision>)i / (samplesPerAxis - 1);
-                    point[0, axis] = lower * (1 - fraction) + upper * fraction;
+                    point[axis] = lower * (1 - fraction) + upper * fraction;
                     if (!CheckAxis(axis + 1)) {
                         return false;
                     }
                 }
 
-                point[0, axis] = upper;
+                point[axis] = upper;
                 return CheckAxis(axis + 1);
             }
         }
@@ -214,15 +214,28 @@ namespace MultiPrecisionRegression {
                 }
             }
 
-            var (numeratorDesign, denominatorDesign) = PolynomialBasis<TPrecision>.ExpandPair(sum_table, numerator_basis, denominator_basis);
-            return FitDesign(numeratorDesign, denominatorDesign, sum_table.Y, intercept, sums.Weights);
+            var (numeratorEvaluation, denominatorEvaluation) = PolynomialBasis<TPrecision>.PreparePair(sum_table, numerator_basis, denominator_basis);
+            Vector<TPrecision> response = sum_table.Y;
+            Vector<TPrecision> fitted = Regressor<TPrecision>.FitRows(numerator.Length + denominator.Length, response, intercept, sums.Weights,
+                (row, values) => {
+                    PolynomialBasis<TPrecision>.Evaluation.ReadPair(row, numeratorEvaluation, denominatorEvaluation);
+                    for (int i = 0; i < numerator.Length; i++) {
+                        values[i] = numeratorEvaluation[i];
+                    }
+
+                    MultiPrecision<TPrecision> negativeResponse = -response[row];
+                    for (int i = 0; i < denominator.Length; i++) {
+                        values[numerator.Length + i] = negativeResponse * denominatorEvaluation[i];
+                    }
+                });
+            return SplitParameters(fitted, numerator.Length);
         }
 
         private static (Matrix<TPrecision> Matrix, Vector<TPrecision> Target) GenerateTable(
             SumTable<TPrecision>.Snapshot sums, int[][] numerator, int[][] denominator, MultiPrecision<TPrecision>? intercept) {
             int dimension = numerator.Length + denominator.Length;
-            MultiPrecision<TPrecision>[,] matrix = new MultiPrecision<TPrecision>[dimension, dimension];
-            MultiPrecision<TPrecision>[] target = new MultiPrecision<TPrecision>[dimension];
+            Matrix<TPrecision> matrix = Matrix<TPrecision>.Zero(dimension);
+            Vector<TPrecision> target = Vector<TPrecision>.Zero(dimension);
             bool subtractIntercept = intercept is not null && !MultiPrecision<TPrecision>.IsZero(intercept);
 
             for (int i = 0; i < numerator.Length; i++) {
@@ -260,36 +273,26 @@ namespace MultiPrecisionRegression {
             return (matrix, target);
         }
 
-        private static (Vector<TPrecision> Numerator, Vector<TPrecision> Denominator) FitDesign(
-            Matrix<TPrecision> numeratorDesign, Matrix<TPrecision> denominatorDesign, Vector<TPrecision> ys,
-            MultiPrecision<TPrecision>? intercept, Vector<TPrecision>? weights) {
-            int numeratorTerms = numeratorDesign.Columns, denominatorTerms = denominatorDesign.Columns;
-
-            // Rearrange P(x) - y Q(x) = 0 as P(x) - y (Q(x) - 1) = y.
-            MultiPrecision<TPrecision>[,] design = new MultiPrecision<TPrecision>[ys.Dim, numeratorTerms + denominatorTerms];
-            for (int row = 0; row < ys.Dim; row++) {
-                for (int column = 0; column < numeratorTerms; column++) {
-                    design[row, column] = numeratorDesign[row, column];
-                }
-
-                MultiPrecision<TPrecision> negativeResponse = -ys[row];
-
-                for (int column = 0; column < denominatorTerms; column++) {
-                    design[row, numeratorTerms + column] = negativeResponse * denominatorDesign[row, column];
-                }
-            }
-
-            Regressor<TPrecision> regressor = new(new Matrix<TPrecision>(design), ys, intercept);
-            return SplitParameters(regressor.Fit(weights), numeratorTerms);
-        }
-
         private static (Vector<TPrecision> Numerator, Vector<TPrecision> Denominator) SplitParameters(Vector<TPrecision> parameters, int numeratorTerms) {
             int split = numeratorTerms + 1;
-            return (parameters[..split], Vector<TPrecision>.Concat(MultiPrecision<TPrecision>.One, parameters[split..]));
+            Vector<TPrecision> denominator = Vector<TPrecision>.Zero(parameters.Dim - split + 1);
+            denominator[0] = MultiPrecision<TPrecision>.One;
+            for (int i = 1; i < denominator.Dim; i++) {
+                denominator[i] = parameters[split + i - 1];
+            }
+
+            return (parameters[..split], denominator);
         }
 
         /// <summary>Predicts a single response from input values in training order.</summary>
-        public MultiPrecision<TPrecision> Predict(Vector<TPrecision> xs) => Predict(Matrix<TPrecision>.VConcat(xs))[0];
+        public MultiPrecision<TPrecision> Predict(Vector<TPrecision> xs) {
+            if (xs.Dim != numerator_basis.FeatureCount) {
+                throw new ArgumentException("Expected one value per input variable.", nameof(xs));
+            }
+
+            var evaluations = PolynomialBasis<TPrecision>.PreparePair(new SumTable<TPrecision>(xs), numerator_basis, denominator_basis);
+            return PredictRow(0, evaluations);
+        }
 
         /// <summary>Predicts one response per row by dividing its numerator by its denominator.</summary>
         public Vector<TPrecision> Predict(Matrix<TPrecision> xs) {
@@ -297,11 +300,19 @@ namespace MultiPrecisionRegression {
                 throw new ArgumentException("Expected one column per input variable.", nameof(xs));
             }
 
-            var (numeratorDesign, denominatorDesign) = PolynomialBasis<TPrecision>.ExpandPair(new SumTable<TPrecision>(xs), numerator_basis, denominator_basis);
-            Vector<TPrecision> numerator = Regressor<TPrecision>.Regress(numeratorDesign, numerator_parameters);
-            Vector<TPrecision> denominator = Regressor<TPrecision>.Regress(denominatorDesign, denominator_parameters);
-            
-            return numerator / denominator;
+            var evaluations = PolynomialBasis<TPrecision>.PreparePair(new SumTable<TPrecision>(xs), numerator_basis, denominator_basis);
+            Vector<TPrecision> predictions = Vector<TPrecision>.Zero(xs.Rows);
+            for (int row = 0; row < predictions.Dim; row++) {
+                predictions[row] = PredictRow(row, evaluations);
+            }
+
+            return predictions;
+        }
+
+        private MultiPrecision<TPrecision> PredictRow(
+            int row, (PolynomialBasis<TPrecision>.Evaluation Numerator, PolynomialBasis<TPrecision>.Evaluation Denominator) evaluations) {
+            PolynomialBasis<TPrecision>.Evaluation.ReadPair(row, evaluations.Numerator, evaluations.Denominator);
+            return evaluations.Numerator.Evaluate(numerator_parameters) / evaluations.Denominator.Evaluate(denominator_parameters);
         }
     }
 }

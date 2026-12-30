@@ -21,6 +21,7 @@ namespace MultiPrecisionRegressionTests {
 
             Assert.AreEqual(4, regressor.N);
             Assert.AreEqual(3, regressor.Features);
+            Assert.AreEqual("Regressor (4x3)", regressor.ToString());
             Assert.IsTrue((parameters - expected).Norm < tolerance);
             Assert.IsTrue(regressor.Error(parameters).Norm < tolerance);
             Assert.AreEqual(-ys, regressor.Error(Vector<Precision>.Zero(3)));
@@ -37,6 +38,33 @@ namespace MultiPrecisionRegressionTests {
             Assert.AreEqual("ys", Assert.ThrowsExactly<ArgumentException>(() => new Regressor<Precision>(xs, shortVector)).ParamName);
             Assert.AreEqual("weights", Assert.ThrowsExactly<ArgumentException>(() => regressor.Fit(shortVector)).ParamName);
             Assert.AreEqual("parameters", Assert.ThrowsExactly<ArgumentException>(() => regressor.Error(shortVector)).ParamName);
+        }
+
+        [TestMethod]
+        public void MatrixConstructorKeepsItsOwnDesignAndResponse() {
+            Matrix<Precision> xs = new double[,] { { 1, 0 }, { 0, 1 }, { 2, 1 } };
+            Vector<Precision> ys = new(5, -1, 1000);
+            Regressor<Precision> regressor = new(xs, ys, intercept: 3);
+            xs[0, 0] = 10;
+            ys[1] = 100;
+
+            Vector<Precision> parameters = regressor.Fit(new Vector<Precision>(1, 1, 0));
+
+            Assert.AreEqual(new Vector<Precision>(3, 2, -4), parameters);
+            Assert.AreEqual(new Vector<Precision>(5, -1, 3), Regressor<Precision>.Regress(regressor.X, parameters));
+        }
+
+        [TestMethod]
+        public void FixedInterceptFitsAZeroColumnDesign() {
+            Matrix<Precision> xs = new Real[3, 0];
+            Vector<Precision> ys = new(1, 2, 3);
+            Regressor<Precision> regressor = new(xs, ys, intercept: -2);
+
+            Vector<Precision> parameters = regressor.Fit(new Vector<Precision>(1, 2, 3));
+
+            Assert.AreEqual(new Vector<Precision>((Real)(-2)), parameters);
+            Assert.AreEqual(new Vector<Precision>(-3, -4, -5), regressor.Error(parameters));
+            Assert.AreEqual((Real)50, regressor.Cost(parameters));
         }
     }
 }

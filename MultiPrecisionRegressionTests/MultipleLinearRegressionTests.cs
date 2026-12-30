@@ -25,6 +25,21 @@ namespace MultiPrecisionRegressionTests {
         }
 
         [TestMethod]
+        public void WeightedColumnAndMatrixFitsEstimateTheSameIntercept() {
+            Vector<Precision> u = new(0, 1, 0, 1, 2);
+            Vector<Precision> v = new(0, 0, 1, 1, 3);
+            Vector<Precision> ys = 5 + 2 * u - 3 * v;
+            Vector<Precision> weights = new(0.5, 2, 0.25, 3, 0);
+            ys[4] = 1000;
+
+            var columns = MultipleLinearRegression<Precision>.Fit([u, v], ys, weights: weights);
+            var matrix = MultipleLinearRegression<Precision>.Fit(Matrix<Precision>.HConcat(u, v), ys, weights: weights);
+
+            Assert.AreEqual(matrix.Parameters, columns.Parameters);
+            Assert.IsTrue((columns.Parameters - new Vector<Precision>(5, 2, -3)).Norm < tolerance);
+        }
+
+        [TestMethod]
         public void ModelPredictsNewObservations() {
             Vector<Precision> x1 = new(0, 1, 0, 1);
             Vector<Precision> x2 = new(0, 0, 1, 1);
@@ -37,6 +52,35 @@ namespace MultiPrecisionRegressionTests {
 
             Assert.IsTrue(Real.Abs(model.Predict(new Vector<Precision>(3, 2)) - 5) < tolerance);
             Assert.IsTrue((model.Predict(newObservations) - new Vector<Precision>(5, 0)).Norm < tolerance);
+        }
+
+        [TestMethod]
+        public void FitRejectsInconsistentObservationCounts() {
+            Vector<Precision> u = new(0, 1, 0);
+            Vector<Precision> v = new(0, 0, 1);
+            Vector<Precision> shortVector = new(0, 1);
+            Matrix<Precision> matrix = Matrix<Precision>.HConcat(u, v);
+
+            Assert.AreEqual("xs", Assert.ThrowsExactly<ArgumentException>(
+                () => MultipleLinearRegression<Precision>.Fit([], u)).ParamName);
+            Assert.AreEqual("xs", Assert.ThrowsExactly<ArgumentException>(
+                () => MultipleLinearRegression<Precision>.Fit([u, shortVector], u)).ParamName);
+            Assert.AreEqual("xs", Assert.ThrowsExactly<ArgumentException>(
+                () => MultipleLinearRegression<Precision>.Fit([u, null!], u)).ParamName);
+            Assert.AreEqual("ys", Assert.ThrowsExactly<ArgumentException>(
+                () => MultipleLinearRegression<Precision>.Fit([u, v], shortVector)).ParamName);
+            Assert.AreEqual("ys", Assert.ThrowsExactly<ArgumentException>(
+                () => MultipleLinearRegression<Precision>.Fit(matrix, shortVector)).ParamName);
+        }
+
+        [TestMethod]
+        public void PredictRejectsTheWrongNumberOfFeatures() {
+            Matrix<Precision> xs = new double[,] { { 0, 0 }, { 1, 0 }, { 0, 1 } };
+            MultipleLinearRegression<Precision> model = MultipleLinearRegression<Precision>.Fit(xs, new Vector<Precision>(1, 2, 3));
+
+            Assert.AreEqual("xs", Assert.ThrowsExactly<ArgumentException>(
+                () => model.Predict(new Vector<Precision>(1, 2, 3))).ParamName);
+            Assert.ThrowsExactly<ArgumentException>(() => model.Predict(Matrix<Precision>.Zero(1, 3)));
         }
     }
 }

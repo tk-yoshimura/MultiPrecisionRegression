@@ -6,7 +6,7 @@ namespace MultiPrecisionRegression {
     /// <summary>Caches powers and weighted moments for a fixed set of regression observations.</summary>
     public sealed class SumTable<N> where N : struct, IConstant {
         private readonly List<List<Vector<N>>> xss = [], ys = [];
-        private ConcurrentDictionary<(IReadOnlyList<int> xns, int yn), MultiPrecision<N>> table;
+        private ConcurrentDictionary<(IReadOnlyList<int> xns, int yn), MultiPrecision<N>> table = new(MomentComparer.instance);
         private readonly ConcurrentDictionary<(List<Vector<N>> Powers, int Exponent), Vector<N>> sparse_powers = new();
         private readonly Lock weight_lock = new();
         private Vector<N>? w;
@@ -15,7 +15,14 @@ namespace MultiPrecisionRegression {
         public SumTable(Vector<N> x, Vector<N> y) : this([x], y) { }
 
         /// <summary>Creates a table from one vector per input variable.</summary>
-        public SumTable(Vector<N>[] xs, Vector<N> ys) : this(Matrix<N>.HConcat(xs), ys) { }
+        public SumTable(Vector<N>[] xs, Vector<N> ys) {
+            Regressor<N>.ValidateFeatureVectors(xs, ys);
+            foreach (Vector<N> feature in xs) {
+                xss.Add([feature.Copy()]);
+            }
+            this.ys.Add([ys.Copy()]);
+            ObservationCount = ys.Dim;
+        }
 
         /// <summary>Copies the observations from a matrix with one column per input variable.</summary>
         public SumTable(Matrix<N> xs, Vector<N> ys) : this(ValidateObservations(xs, ys)) {
@@ -25,10 +32,16 @@ namespace MultiPrecisionRegression {
         internal SumTable(Matrix<N> xs) {
             ArgumentNullException.ThrowIfNull(xs);
             for (int feature = 0; feature < xs.Columns; feature++) {
-                xss.Add([xs[.., feature]]);
+                xss.Add([xs.Vertical(feature)]);
             }
             ObservationCount = xs.Rows;
-            table = new(MomentComparer.instance);
+        }
+
+        internal SumTable(Vector<N> point) {
+            for (int feature = 0; feature < point.Dim; feature++) {
+                xss.Add([new Vector<N>(point[feature])]);
+            }
+            ObservationCount = 1;
         }
 
         private static Matrix<N> ValidateObservations(Matrix<N> xs, Vector<N> ys) {
@@ -115,28 +128,34 @@ namespace MultiPrecisionRegression {
                 (Table: this, Weights: weights));
 
         private MultiPrecision<N> ComputeSum(IReadOnlyList<int> xns, int yn, Vector<N>? weights) {
-            Vector<N>? product = Product(xns);
-            if (yn > 0) {
-                Vector<N> response = GetPower(ys[0], yn);
-                product = product is null ? response : product * response;
-            }
-            if (weights is not null) {
-                product = product is null ? weights : product * weights;
-            }
-
-            return product is null ? ObservationCount : product.Sum;
-        }
-
-        private Vector<N>? Product(IReadOnlyList<int> exponents) {
-            Vector<N>? product = null;
-            for (int feature = 0; feature < exponents.Count; feature++) {
-                if (exponents[feature] > 0) {
-                    Vector<N> power = GetFeaturePower(feature, exponents[feature]);
-                    product = product is null ? power : product * power;
+            List<Vector<N>> factors = [];
+            for (int feature = 0; feature < xns.Count; feature++) {
+                if (xns[feature] > 0) {
+                    factors.Add(GetFeaturePower(feature, xns[feature]));
                 }
             }
+            if (yn > 0) {
+                factors.Add(GetPower(ys[0], yn));
+            }
+            if (weights is not null) {
+                factors.Add(weights);
+            }
 
-            return product;
+            return factors.Count switch {
+                0 => ObservationCount,
+                1 => factors[0].Sum,
+                _ => Products().Sum(),
+            };
+
+            IEnumerable<MultiPrecision<N>> Products() {
+                for (int row = 0; row < ObservationCount; row++) {
+                    MultiPrecision<N> product = factors[0][row];
+                    for (int factor = 1; factor < factors.Count; factor++) {
+                        product *= factors[factor][row];
+                    }
+                    yield return product;
+                }
+            }
         }
 
         internal Vector<N> GetFeaturePower(int feature, int exponent) => GetPower(xss[feature], exponent);
