@@ -109,6 +109,41 @@ namespace MultiPrecisionRegressionTests {
         }
 
         [TestMethod]
+        public void ParallelFitsWithDifferentDegreesAndWeightsShareTheSumTable() {
+            Vector<Precision> x = new(0, 1, 2, 3, 4);
+            Vector<Precision> ys = new(4, 5, 9, 10, 20);
+            Vector<Precision> firstWeights = new(1, 2, 1, 0, 1);
+            Vector<Precision> secondWeights = new(0, 1, 2, 3, 4);
+            SumTable<Precision> table = new(x, ys) { W = firstWeights };
+            Vector<Precision> linear = PolynomialRegression<Precision>.Fit([x], ys, maxDegree: 1, weights: firstWeights).Parameters;
+            Vector<Precision> quadratic = PolynomialRegression<Precision>.Fit([x], ys, maxDegree: 2, intercept: 2, weights: secondWeights).Parameters;
+
+            Parallel.For(0, 32, i => {
+                if (i % 2 == 0) {
+                    PolynomialRegression<Precision> fit = new(table, maxDegree: 1);
+                    Assert.AreEqual(linear, fit.Parameters);
+                }
+                else {
+                    PolynomialRegression<Precision> fit = PolynomialRegression<Precision>.Fit(table, maxDegree: 2, intercept: 2, weights: secondWeights);
+                    Assert.AreEqual(quadratic, fit.Parameters);
+                }
+            });
+
+            Assert.AreEqual(firstWeights, table.W);
+        }
+
+        [TestMethod]
+        public void SumTableFitsAnExponentWhoseSquareRequiresALargerIndex() {
+            Vector<Precision> x = new(-1, 0, 1);
+            SumTable<Precision> table = new(x, 2 * x);
+
+            PolynomialRegression<Precision> fit = new(table, degrees: [[int.MaxValue]]);
+
+            Assert.IsTrue(Real.Abs(fit.Parameters[0] - 2) < tolerance);
+            Assert.IsTrue(Real.Abs(fit.Predict(new Vector<Precision>((Real)(-1))) + 2) < tolerance);
+        }
+
+        [TestMethod]
         public void TermNamesRequireOneNonblankNamePerVariable() {
             Vector<Precision> x = new(0, 1);
             PolynomialRegression<Precision> model = PolynomialRegression<Precision>.Fit([x], x, maxDegree: 1);

@@ -118,6 +118,35 @@ Console.WriteLine(model.DenominatorParameters);
 Console.WriteLine(model.Predict(new Vector<Pow2.N8>(3, 2)));
 ```
 
+### Reuse a sum table across fits
+
+Create one `SumTable` for the observations and pass it to each `Fit` call. The polynomial and rational fits below share cached powers and sums as their degrees change.
+
+```csharp
+using System;
+using MultiPrecision;
+using MultiPrecisionAlgebra;
+using MultiPrecisionRegression;
+
+Vector<Pow2.N8> x = new(0, 1, 2, 3, 4, 5, 6);
+Vector<Pow2.N8> y = (2 + 3 * x + 5 * x * x) / (1 + 2 * x + 4 * x * x);
+var sumTable = new SumTable<Pow2.N8>(x, y);
+
+foreach (int degree in new[] { 1, 2 }) {
+    var model = PolynomialRegression<Pow2.N8>.Fit(sumTable, maxDegree: degree);
+    Console.WriteLine($"Polynomial degree {degree} coefficients {model.Parameters}");
+}
+
+foreach (var (numeratorDegree, denominatorDegree) in new[] { (1, 1), (2, 2) }) {
+    var model = RationalRegression<Pow2.N8>.Fit(sumTable,
+        numeratorMaxDegree: numeratorDegree, denominatorMaxDegree: denominatorDegree);
+    Console.WriteLine($"Rational degrees ({numeratorDegree}, {denominatorDegree}) coefficients " +
+        $"{model.NumeratorParameters} / {model.DenominatorParameters}");
+}
+```
+
+Set `sumTable.W` to share default weights across fits. Changing `W` clears the cached sums and retains the cached powers. Passing `weights` directly to `Fit` applies them to that fit.
+
 ## Licence
 
 [MIT](LICENSE)

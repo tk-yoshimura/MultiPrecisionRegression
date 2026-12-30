@@ -6,13 +6,17 @@ namespace MultiPrecisionRegression {
         private readonly (int Prefix, int Feature, int Exponent)[] products;
         private readonly int[] columns;
         private readonly int constant_index;
+        private readonly bool is_complete;
 
-        private PolynomialBasis(int featureCount, int maxDegree, (int Prefix, int Feature, int Exponent)[] products, int[] columns, int constantIndex) {
+        private PolynomialBasis(
+            int featureCount, int maxDegree, (int Prefix, int Feature, int Exponent)[] products,
+            int[] columns, int constantIndex, bool isComplete = false) {
             FeatureCount = featureCount;
             MaxDegree = maxDegree;
             this.products = products;
             this.columns = columns;
             constant_index = constantIndex;
+            is_complete = isComplete;
         }
 
         internal int FeatureCount { get; }
@@ -21,20 +25,11 @@ namespace MultiPrecisionRegression {
 
         internal int NonconstantCount => columns.Length;
 
-        internal static void ValidateObservations(Matrix<TPrecision> xs, Vector<TPrecision> ys) {
-            if (xs.Rows == 0 || xs.Columns == 0) {
-                throw new ArgumentException("Expected at least one observation and one input variable.", nameof(xs));
-            }
-            if (xs.Rows != ys.Dim) {
-                throw new ArgumentException("Expected one response per observation.", nameof(ys));
-            }
-        }
-
         internal static PolynomialBasis<TPrecision> FromTotalDegree(int featureCount, int maxDegree, int maxTerms, string parameterName) {
             int termCount = CountNonconstantTerms(featureCount, maxDegree, maxTerms, parameterName);
             (int Prefix, int Feature, int Exponent)[] products = new (int, int, int)[termCount];
             if (termCount == 0) {
-                return new(featureCount, maxDegree, products, [], 0);
+                return new(featureCount, maxDegree, products, [], 0, isComplete: true);
             }
 
             for (int feature = 0; feature < featureCount; feature++) {
@@ -49,7 +44,7 @@ namespace MultiPrecisionRegression {
                 }
             }
 
-            return new(featureCount, maxDegree, products, Enumerable.Range(0, termCount).ToArray(), 0);
+            return new(featureCount, maxDegree, products, Enumerable.Range(0, termCount).ToArray(), 0, isComplete: true);
         }
 
         internal static PolynomialBasis<TPrecision> FromDegrees(int featureCount, IReadOnlyList<IReadOnlyList<int>> degrees, string parameterName, bool implicitConstant = false) {
@@ -197,18 +192,63 @@ namespace MultiPrecisionRegression {
             return names;
         }
 
-        internal Matrix<TPrecision> Expand(Matrix<TPrecision> xs) {
-            MultiPrecision<TPrecision>[,] design = new MultiPrecision<TPrecision>[xs.Rows, NonconstantCount];
+        internal int[][] GetNonconstantExponents() {
+            int[][] exponents = new int[NonconstantCount][];
+            for (int column = 0; column < NonconstantCount; column++) {
+                int[] row = new int[FeatureCount];
+                for (int term = columns[column]; term >= 0; term = products[term].Prefix) {
+                    var (_, feature, exponent) = products[term];
+                    row[feature] += exponent;
+                }
+
+                exponents[column] = row;
+            }
+
+            return exponents;
+        }
+
+        internal Matrix<TPrecision> Expand(Matrix<TPrecision> xs) => Expand(new SumTable<TPrecision>(xs));
+
+        internal static bool CanAddExponents(int[][] exponents) =>
+            exponents.All(term => term.All(exponent => exponent <= int.MaxValue / 2));
+
+        internal static int[] AddExponents(int[] left, int[] right) {
+            int[] result = new int[left.Length];
+            for (int feature = 0; feature < result.Length; feature++) {
+                result[feature] = left[feature] + right[feature];
+            }
+
+            return result;
+        }
+
+        internal static (Matrix<TPrecision> First, Matrix<TPrecision> Second) ExpandPair(
+            SumTable<TPrecision> sumTable, PolynomialBasis<TPrecision> first, PolynomialBasis<TPrecision> second) {
+            // Complete bases share the same column order up to the smaller degree.
+            if (first.is_complete && second.is_complete) {
+                PolynomialBasis<TPrecision> larger = first.NonconstantCount >= second.NonconstantCount ? first : second;
+                Matrix<TPrecision> design = larger.Expand(sumTable);
+                return (
+                    first.NonconstantCount == design.Columns ? design : design[.., ..first.NonconstantCount],
+                    second.NonconstantCount == design.Columns ? design : design[.., ..second.NonconstantCount]);
+            }
+
+            return (first.Expand(sumTable), second.Expand(sumTable));
+        }
+
+        internal Matrix<TPrecision> Expand(SumTable<TPrecision> sumTable) {
+            Vector<TPrecision>[] factors = new Vector<TPrecision>[products.Length];
+            for (int term = 0; term < products.Length; term++) {
+                var (_, feature, exponent) = products[term];
+                factors[term] = sumTable.GetFeaturePower(feature, exponent);
+            }
+
+            MultiPrecision<TPrecision>[,] design = new MultiPrecision<TPrecision>[sumTable.ObservationCount, NonconstantCount];
             MultiPrecision<TPrecision>[] values = new MultiPrecision<TPrecision>[products.Length];
 
-            for (int row = 0; row < xs.Rows; row++) {
+            for (int row = 0; row < sumTable.ObservationCount; row++) {
                 for (int term = 0; term < products.Length; term++) {
-                    (int prefix, int feature, int exponent) = products[term];
-                    MultiPrecision<TPrecision> value = xs[row, feature];
-                    if (exponent > 1) {
-                        value = MultiPrecision<TPrecision>.Pow(value, (long)exponent);
-                    }
-
+                    int prefix = products[term].Prefix;
+                    MultiPrecision<TPrecision> value = factors[term][row];
                     values[term] = prefix < 0 ? value : values[prefix] * value;
                 }
                 for (int column = 0; column < NonconstantCount; column++) {

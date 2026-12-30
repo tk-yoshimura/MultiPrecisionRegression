@@ -138,6 +138,66 @@ namespace MultiPrecisionRegressionTests {
         }
 
         [TestMethod]
+        public void SumTableSupportsTotalDegreesAndIndependentDegreeLists() {
+            Vector<Precision> x = new(0, 1, 2, 3, 4, 5);
+            Vector<Precision> ys = (2 + 3 * x + 5 * x * x) / (1 + 2 * x);
+            Vector<Precision> weights = new(1, 2, 1, 3, 1, 0);
+            ys[5] = 1000;
+            SumTable<Precision> table = new(x, ys) { W = weights };
+
+            RationalRegression<Precision> total = new(table, numeratorMaxDegree: 2, denominatorMaxDegree: 1, intercept: 2);
+            RationalRegression<Precision> specified = RationalRegression<Precision>.Fit(table,
+                numeratorDegrees: [[2], [0], [1]], denominatorDegrees: [[1]]);
+            RationalRegression<Precision> directTotal = RationalRegression<Precision>.Fit([x], ys,
+                numeratorMaxDegree: 2, denominatorMaxDegree: 1, intercept: 2, weights: weights);
+            RationalRegression<Precision> directSpecified = RationalRegression<Precision>.Fit(Matrix<Precision>.HConcat(x), ys,
+                numeratorDegrees: [[2], [0], [1]], denominatorDegrees: [[1]], weights: weights);
+
+            Assert.IsTrue((total.NumeratorParameters - new Vector<Precision>(2, 3, 5)).Norm < tolerance);
+            Assert.IsTrue((specified.NumeratorParameters - new Vector<Precision>(5, 2, 3)).Norm < tolerance);
+            Assert.IsTrue((total.DenominatorParameters - new Vector<Precision>(1, 2)).Norm < tolerance);
+            Assert.IsTrue((specified.DenominatorParameters - total.DenominatorParameters).Norm < tolerance);
+            Assert.AreEqual(total.NumeratorParameters, directTotal.NumeratorParameters);
+            Assert.AreEqual(total.DenominatorParameters, directTotal.DenominatorParameters);
+            Assert.AreEqual(specified.NumeratorParameters, directSpecified.NumeratorParameters);
+            Assert.AreEqual(specified.DenominatorParameters, directSpecified.DenominatorParameters);
+        }
+
+        [TestMethod]
+        public void SumTableFitsFiniteDesignColumnsWhenSeparateMomentsOverflow() {
+            Real scale = Real.Ldexp(Real.One, 1_100_000_000);
+            Real intercept = Real.Ldexp(Real.One, -1_100_000_000);
+            Vector<Precision> x = new(scale, 2 * scale, 3 * scale);
+            Vector<Precision> ys = new(intercept / 2, intercept / 3, intercept / 4);
+
+            RationalRegression<Precision> fit = new(new SumTable<Precision>(x, ys),
+                numeratorMaxDegree: 0, denominatorMaxDegree: 1, intercept: intercept);
+
+            Assert.IsTrue(Real.Abs(fit.DenominatorParameters[1] * scale - 1) < tolerance);
+        }
+
+        [TestMethod]
+        public void SharedPowersUseTheCorrectFeatureAndCurrentObservations() {
+            (Vector<Precision> u, Vector<Precision> v) = Vector<Precision>.MeshGrid(
+                new Vector<Precision>(-2, -1, 0, 1, 2), new Vector<Precision>(-1, 0, 1, 2));
+            Vector<Precision> u5 = u * u * u * u * u, v5 = v * v * v * v * v;
+            Vector<Precision> ys = (1 + 2 * u * v5 - 3 * u * u * v5 + 4 * u5) / (1 + v5 / 4);
+
+            RationalRegression<Precision> model = RationalRegression<Precision>.Fit([u, v], ys,
+                numeratorDegrees: [[0, 0], [1, 5], [2, 5], [5, 0]], denominatorDegrees: [[0, 5]]);
+
+            Assert.IsTrue((model.NumeratorParameters - new Vector<Precision>(1, 2, -3, 4)).Norm < tolerance);
+            Assert.IsTrue((model.DenominatorParameters - new Vector<Precision>(1, 0.25)).Norm < tolerance);
+
+            Matrix<Precision> observations = new double[,] { { 2, -1 } };
+            Assert.IsTrue(Real.Abs(model.Predict(observations)[0] - (Real)548 / 3) < tolerance);
+
+            observations[0, 0] = 1;
+            observations[0, 1] = 2;
+            Assert.IsTrue(Real.Abs(model.Predict(observations)[0] + 3) < tolerance);
+        }
+
+        [TestMethod]
         [DataRow(1)]
         [DataRow(2)]
         public void FitRejectsAnExplicitDenominatorConstant(int featureCount) {

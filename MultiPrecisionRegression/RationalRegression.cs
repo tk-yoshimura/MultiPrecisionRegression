@@ -4,16 +4,28 @@ using MultiPrecisionAlgebra;
 namespace MultiPrecisionRegression {
     /// <summary>A fitted ratio of two polynomials over one or more input variables.</summary>
     public sealed class RationalRegression<TPrecision> where TPrecision : struct, IConstant {
+        private readonly SumTable<TPrecision> sum_table;
         private readonly PolynomialBasis<TPrecision> numerator_basis, denominator_basis;
         private readonly Vector<TPrecision> numerator_parameters, denominator_parameters;
 
-        private RationalRegression(
-            PolynomialBasis<TPrecision> numeratorBasis, PolynomialBasis<TPrecision> denominatorBasis,
-            Vector<TPrecision> numeratorParameters, Vector<TPrecision> denominatorParameters) {
-            numerator_basis = numeratorBasis;
-            denominator_basis = denominatorBasis;
-            this.numerator_parameters = numeratorParameters;
-            this.denominator_parameters = denominatorParameters;
+        /// <summary>Fits a rational function of the requested degrees using a reusable sum table.</summary>
+        public RationalRegression(
+            SumTable<TPrecision> sumTable, int numeratorMaxDegree, int denominatorMaxDegree,
+            MultiPrecision<TPrecision>? intercept = null, Vector<TPrecision>? weights = null) {
+            ArgumentNullException.ThrowIfNull(sumTable);
+            sum_table = sumTable;
+            (numerator_basis, denominator_basis) = CreateTotalDegreeBases(numeratorMaxDegree, denominatorMaxDegree, intercept);
+            (numerator_parameters, denominator_parameters) = FitParameters(intercept, weights);
+        }
+
+        /// <summary>Fits the specified numerator and nonconstant denominator terms using a reusable sum table.</summary>
+        public RationalRegression(
+            SumTable<TPrecision> sumTable, IReadOnlyList<IReadOnlyList<int>> numeratorDegrees, IReadOnlyList<IReadOnlyList<int>> denominatorDegrees,
+            MultiPrecision<TPrecision>? intercept = null, Vector<TPrecision>? weights = null) {
+            ArgumentNullException.ThrowIfNull(sumTable);
+            sum_table = sumTable;
+            (numerator_basis, denominator_basis, intercept) = CreateSpecifiedBases(numeratorDegrees, denominatorDegrees, intercept);
+            (numerator_parameters, denominator_parameters) = FitParameters(intercept, weights);
         }
 
         /// <summary>The maximum total degree of the numerator.</summary>
@@ -108,11 +120,24 @@ namespace MultiPrecisionRegression {
             }
         }
 
+        /// <summary>Fits a rational function using cached powers and moments for the same inputs.</summary>
+        /// <remarks>Omitting weights uses the table's default weights.</remarks>
+        public static RationalRegression<TPrecision> Fit(
+            SumTable<TPrecision> sumTable, int numeratorMaxDegree, int denominatorMaxDegree,
+            MultiPrecision<TPrecision>? intercept = null, Vector<TPrecision>? weights = null) =>
+            new(sumTable, numeratorMaxDegree, denominatorMaxDegree, intercept, weights);
+
+        /// <summary>Fits the specified terms using cached powers and moments for the same inputs.</summary>
+        public static RationalRegression<TPrecision> Fit(
+            SumTable<TPrecision> sumTable, IReadOnlyList<IReadOnlyList<int>> numeratorDegrees, IReadOnlyList<IReadOnlyList<int>> denominatorDegrees,
+            MultiPrecision<TPrecision>? intercept = null, Vector<TPrecision>? weights = null) =>
+            new(sumTable, numeratorDegrees, denominatorDegrees, intercept, weights);
+
         /// <summary>Fits a rational function from one vector per input variable.</summary>
         public static RationalRegression<TPrecision> Fit(
             Vector<TPrecision>[] xs, Vector<TPrecision> ys, int numeratorMaxDegree, int denominatorMaxDegree,
             MultiPrecision<TPrecision>? intercept = null, Vector<TPrecision>? weights = null) =>
-            Fit(Matrix<TPrecision>.HConcat(xs), ys, numeratorMaxDegree, denominatorMaxDegree, intercept, weights);
+            Fit(new SumTable<TPrecision>(xs, ys), numeratorMaxDegree, denominatorMaxDegree, intercept, weights);
 
         /// <summary>Fits a rational function to a matrix with one row per observation and one column per input variable.</summary>
         /// <remarks>
@@ -121,27 +146,15 @@ namespace MultiPrecisionRegression {
         /// </remarks>
         public static RationalRegression<TPrecision> Fit(
             Matrix<TPrecision> xs, Vector<TPrecision> ys, int numeratorMaxDegree, int denominatorMaxDegree,
-            MultiPrecision<TPrecision>? intercept = null, Vector<TPrecision>? weights = null) {
-
-            ArgumentOutOfRangeException.ThrowIfNegative(numeratorMaxDegree);
-            ArgumentOutOfRangeException.ThrowIfNegative(denominatorMaxDegree);
-            PolynomialBasis<TPrecision>.ValidateObservations(xs, ys);
-
-            int maxTerms = intercept is null ? xs.Rows - 1 : xs.Rows;
-            PolynomialBasis<TPrecision> numeratorBasis = PolynomialBasis<TPrecision>.FromTotalDegree(
-                xs.Columns, numeratorMaxDegree, maxTerms, nameof(numeratorMaxDegree));
-            PolynomialBasis<TPrecision> denominatorBasis = PolynomialBasis<TPrecision>.FromTotalDegree(
-                xs.Columns, denominatorMaxDegree, maxTerms - numeratorBasis.NonconstantCount, nameof(denominatorMaxDegree));
-
-            return FitCore(xs, ys, numeratorBasis, denominatorBasis, intercept, weights);
-        }
+            MultiPrecision<TPrecision>? intercept = null, Vector<TPrecision>? weights = null) =>
+            Fit(new SumTable<TPrecision>(xs, ys), numeratorMaxDegree, denominatorMaxDegree, intercept, weights);
 
         /// <summary>Fits a rational function with explicit numerator and nonconstant denominator terms from one vector per input variable.</summary>
         public static RationalRegression<TPrecision> Fit(
             Vector<TPrecision>[] xs, Vector<TPrecision> ys,
             IReadOnlyList<IReadOnlyList<int>> numeratorDegrees, IReadOnlyList<IReadOnlyList<int>> denominatorDegrees,
             MultiPrecision<TPrecision>? intercept = null, Vector<TPrecision>? weights = null) =>
-            Fit(Matrix<TPrecision>.HConcat(xs), ys, numeratorDegrees, denominatorDegrees, intercept, weights);
+            Fit(new SumTable<TPrecision>(xs, ys), numeratorDegrees, denominatorDegrees, intercept, weights);
 
         /// <summary>Fits a rational function with explicit numerator and denominator exponent rows.</summary>
         /// <remarks>
@@ -152,28 +165,109 @@ namespace MultiPrecisionRegression {
         public static RationalRegression<TPrecision> Fit(
             Matrix<TPrecision> xs, Vector<TPrecision> ys,
             IReadOnlyList<IReadOnlyList<int>> numeratorDegrees, IReadOnlyList<IReadOnlyList<int>> denominatorDegrees,
-            MultiPrecision<TPrecision>? intercept = null, Vector<TPrecision>? weights = null) {
-            PolynomialBasis<TPrecision>.ValidateObservations(xs, ys);
-            PolynomialBasis<TPrecision> numeratorBasis = PolynomialBasis<TPrecision>.FromDegrees(xs.Columns, numeratorDegrees, nameof(numeratorDegrees));
-            PolynomialBasis<TPrecision> denominatorBasis = PolynomialBasis<TPrecision>.FromDegrees(xs.Columns, denominatorDegrees, nameof(denominatorDegrees), implicitConstant: true);
+            MultiPrecision<TPrecision>? intercept = null, Vector<TPrecision>? weights = null) =>
+            Fit(new SumTable<TPrecision>(xs, ys), numeratorDegrees, denominatorDegrees, intercept, weights);
+
+        private (PolynomialBasis<TPrecision> Numerator, PolynomialBasis<TPrecision> Denominator) CreateTotalDegreeBases(
+            int numeratorMaxDegree, int denominatorMaxDegree, MultiPrecision<TPrecision>? intercept) {
+            ArgumentOutOfRangeException.ThrowIfNegative(numeratorMaxDegree);
+            ArgumentOutOfRangeException.ThrowIfNegative(denominatorMaxDegree);
+            int maxTerms = intercept is null ? sum_table.ObservationCount - 1 : sum_table.ObservationCount;
+            PolynomialBasis<TPrecision> numerator = PolynomialBasis<TPrecision>.FromTotalDegree(
+                sum_table.FeatureCount, numeratorMaxDegree, maxTerms, nameof(numeratorMaxDegree));
+            PolynomialBasis<TPrecision> denominator = PolynomialBasis<TPrecision>.FromTotalDegree(
+                sum_table.FeatureCount, denominatorMaxDegree, maxTerms - numerator.NonconstantCount, nameof(denominatorMaxDegree));
+
+            return (numerator, denominator);
+        }
+
+        private (PolynomialBasis<TPrecision> Numerator, PolynomialBasis<TPrecision> Denominator, MultiPrecision<TPrecision>? Intercept) CreateSpecifiedBases(
+            IReadOnlyList<IReadOnlyList<int>> numeratorDegrees, IReadOnlyList<IReadOnlyList<int>> denominatorDegrees, MultiPrecision<TPrecision>? intercept) {
+            PolynomialBasis<TPrecision> numeratorBasis = PolynomialBasis<TPrecision>.FromDegrees(sum_table.FeatureCount, numeratorDegrees, nameof(numeratorDegrees));
+            PolynomialBasis<TPrecision> denominatorBasis = PolynomialBasis<TPrecision>.FromDegrees(sum_table.FeatureCount, denominatorDegrees, nameof(denominatorDegrees), implicitConstant: true);
             intercept = numeratorBasis.FitIntercept(intercept);
 
-            int maxTerms = intercept is null ? xs.Rows - 1 : xs.Rows;
+            int maxTerms = intercept is null ? sum_table.ObservationCount - 1 : sum_table.ObservationCount;
             numeratorBasis.ValidateTermCount(maxTerms, nameof(numeratorDegrees));
             denominatorBasis.ValidateTermCount(maxTerms - numeratorBasis.NonconstantCount, nameof(denominatorDegrees));
 
-            return FitCore(xs, ys, numeratorBasis, denominatorBasis, intercept, weights);
+            return (numeratorBasis, denominatorBasis, intercept);
         }
 
-        private static RationalRegression<TPrecision> FitCore(
-            Matrix<TPrecision> xs, Vector<TPrecision> ys, PolynomialBasis<TPrecision> numeratorBasis, PolynomialBasis<TPrecision> denominatorBasis,
+        private (Vector<TPrecision> Numerator, Vector<TPrecision> Denominator) FitParameters(
             MultiPrecision<TPrecision>? intercept, Vector<TPrecision>? weights) {
-            Matrix<TPrecision> numeratorDesign = numeratorBasis.Expand(xs), denominatorDesign = denominatorBasis.Expand(xs);
+            SumTable<TPrecision>.Snapshot sums = sum_table.CaptureWeights(weights);
+            int[][] numerator = numerator_basis.GetNonconstantExponents(), denominator = denominator_basis.GetNonconstantExponents();
+            if (numerator.Length == 0 && denominator.Length == 0 && intercept is not null) {
+                return (new Vector<TPrecision>(intercept), new Vector<TPrecision>(MultiPrecision<TPrecision>.One));
+            }
+
+            if (PolynomialBasis<TPrecision>.CanAddExponents(numerator) && PolynomialBasis<TPrecision>.CanAddExponents(denominator)) {
+                int[][] numeratorTerms = intercept is null ? [new int[sum_table.FeatureCount], .. numerator] : numerator;
+                var (matrix, target) = GenerateTable(sums, numeratorTerms, denominator, intercept);
+                Vector<TPrecision> parameters = Matrix<TPrecision>.SolvePositiveSymmetric(matrix, target, enable_check_symmetric: false);
+                if (Vector<TPrecision>.IsFinite(parameters)) {
+                    if (intercept is not null) {
+                        parameters = Vector<TPrecision>.Concat(intercept, parameters);
+                    }
+                    return SplitParameters(parameters, numerator.Length);
+                }
+            }
+
+            var (numeratorDesign, denominatorDesign) = PolynomialBasis<TPrecision>.ExpandPair(sum_table, numerator_basis, denominator_basis);
+            return FitDesign(numeratorDesign, denominatorDesign, sum_table.Y, intercept, sums.Weights);
+        }
+
+        private static (Matrix<TPrecision> Matrix, Vector<TPrecision> Target) GenerateTable(
+            SumTable<TPrecision>.Snapshot sums, int[][] numerator, int[][] denominator, MultiPrecision<TPrecision>? intercept) {
+            int dimension = numerator.Length + denominator.Length;
+            MultiPrecision<TPrecision>[,] matrix = new MultiPrecision<TPrecision>[dimension, dimension];
+            MultiPrecision<TPrecision>[] target = new MultiPrecision<TPrecision>[dimension];
+            bool subtractIntercept = intercept is not null && !MultiPrecision<TPrecision>.IsZero(intercept);
+
+            for (int i = 0; i < numerator.Length; i++) {
+                for (int j = i; j < numerator.Length; j++) {
+                    int[] exponents = PolynomialBasis<TPrecision>.AddExponents(numerator[i], numerator[j]);
+                    matrix[i, j] = matrix[j, i] = sums[exponents, 0];
+                }
+
+                target[i] = sums[numerator[i], 1];
+                if (subtractIntercept) {
+                    target[i] -= intercept! * sums[numerator[i], 0];
+                }
+            }
+
+            // The denominator columns of the linearized system are -y times their monomials.
+            for (int i = 0; i < denominator.Length; i++) {
+                int row = numerator.Length + i;
+                for (int j = 0; j < numerator.Length; j++) {
+                    int[] exponents = PolynomialBasis<TPrecision>.AddExponents(denominator[i], numerator[j]);
+                    matrix[row, j] = matrix[j, row] = -sums[exponents, 1];
+                }
+                for (int j = i; j < denominator.Length; j++) {
+                    int column = numerator.Length + j;
+                    int[] exponents = PolynomialBasis<TPrecision>.AddExponents(denominator[i], denominator[j]);
+                    matrix[row, column] = matrix[column, row] = sums[exponents, 2];
+                }
+
+                MultiPrecision<TPrecision> moment = sums[denominator[i], 2];
+                if (subtractIntercept) {
+                    moment -= intercept! * sums[denominator[i], 1];
+                }
+                target[row] = -moment;
+            }
+
+            return (matrix, target);
+        }
+
+        private static (Vector<TPrecision> Numerator, Vector<TPrecision> Denominator) FitDesign(
+            Matrix<TPrecision> numeratorDesign, Matrix<TPrecision> denominatorDesign, Vector<TPrecision> ys,
+            MultiPrecision<TPrecision>? intercept, Vector<TPrecision>? weights) {
             int numeratorTerms = numeratorDesign.Columns, denominatorTerms = denominatorDesign.Columns;
 
             // Rearrange P(x) - y Q(x) = 0 as P(x) - y (Q(x) - 1) = y.
-            MultiPrecision<TPrecision>[,] design = new MultiPrecision<TPrecision>[xs.Rows, numeratorTerms + denominatorTerms];
-            for (int row = 0; row < xs.Rows; row++) {
+            MultiPrecision<TPrecision>[,] design = new MultiPrecision<TPrecision>[ys.Dim, numeratorTerms + denominatorTerms];
+            for (int row = 0; row < ys.Dim; row++) {
                 for (int column = 0; column < numeratorTerms; column++) {
                     design[row, column] = numeratorDesign[row, column];
                 }
@@ -186,12 +280,12 @@ namespace MultiPrecisionRegression {
             }
 
             Regressor<TPrecision> regressor = new(new Matrix<TPrecision>(design), ys, intercept);
-            Vector<TPrecision> parameters = regressor.Fit(weights);
-            int split = numeratorTerms + 1;
-            Vector<TPrecision> numerator = parameters[..split];
-            Vector<TPrecision> denominator = Vector<TPrecision>.Concat(MultiPrecision<TPrecision>.One, parameters[split..]);
+            return SplitParameters(regressor.Fit(weights), numeratorTerms);
+        }
 
-            return new(numeratorBasis, denominatorBasis, numerator, denominator);
+        private static (Vector<TPrecision> Numerator, Vector<TPrecision> Denominator) SplitParameters(Vector<TPrecision> parameters, int numeratorTerms) {
+            int split = numeratorTerms + 1;
+            return (parameters[..split], Vector<TPrecision>.Concat(MultiPrecision<TPrecision>.One, parameters[split..]));
         }
 
         /// <summary>Predicts a single response from input values in training order.</summary>
@@ -203,8 +297,9 @@ namespace MultiPrecisionRegression {
                 throw new ArgumentException("Expected one column per input variable.", nameof(xs));
             }
 
-            Vector<TPrecision> numerator = Regressor<TPrecision>.Regress(numerator_basis.Expand(xs), numerator_parameters);
-            Vector<TPrecision> denominator = Regressor<TPrecision>.Regress(denominator_basis.Expand(xs), denominator_parameters);
+            var (numeratorDesign, denominatorDesign) = PolynomialBasis<TPrecision>.ExpandPair(new SumTable<TPrecision>(xs), numerator_basis, denominator_basis);
+            Vector<TPrecision> numerator = Regressor<TPrecision>.Regress(numeratorDesign, numerator_parameters);
+            Vector<TPrecision> denominator = Regressor<TPrecision>.Regress(denominatorDesign, denominator_parameters);
             
             return numerator / denominator;
         }
